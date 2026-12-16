@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haven demo: a webcam that boxes what it sees</title>
+<meta name="description" content="A browser demo of Haven, a home security project. Your webcam, an object-detection model in the page, bounding boxes and an alert. Nothing is uploaded.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;500&family=Host+Grotesk:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div class="container">
+  <header class="nav">
+    <a class="wordmark" href="#">Haven</a>
+    <a href="https://github.com/alaapjoshi/Haven">Source on GitHub</a>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-head">
+        <h1 id="title">Haven, in your browser</h1>
+        <p class="lead">Point your webcam at a room and a model draws boxes around what it finds.</p>
+        <div class="actions">
+          <button class="btn btn-primary" id="start" type="button">Start camera</button>
+          <label class="btn btn-quiet file-btn">Try a photo<input id="photo" type="file" accept="image/*"></label>
+        </div>
+      </div>
+
+      <div class="stage" id="stage" data-alert="false">
+        <div class="stage-view" id="view">
+          <video id="video" playsinline muted></video>
+          <canvas id="overlay"></canvas>
+          <div class="stage-empty" id="empty"><p>The camera is off. Video stays in your browser.</p></div>
+        </div>
+        <div class="stage-bar">
+          <span class="chip" id="status" data-state="off" role="status">Camera off</span>
+          <span class="readout" id="readout">0 objects, 0 fps</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="lower" aria-label="Controls and event log">
+      <div class="panel">
+        <h2>Watch for</h2>
+        <div class="field">
+          <label for="watch">Alert when it sees</label>
+          <select id="watch">
+            <option value="person" selected>A person</option>
+            <option value="pet">A pet (cat or dog)</option>
+            <option value="bag">A bag (backpack, handbag, suitcase)</option>
+            <option value="any">Any object</option>
+          </select>
+        </div>
+        <div class="field">
+          <div class="row"><label for="conf">Minimum confidence</label><span class="readout" id="confOut">60%</span></div>
+          <input id="conf" type="range" min="30" max="90" value="60" step="5">
+        </div>
+        <div class="field">
+          <label class="check"><input id="sound" type="checkbox"> Beep on alert</label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Event log</h2>
+        <ol class="trail" id="trail" aria-live="polite"></ol>
+        <p class="trail-empty" id="trailEmpty">Nothing yet. Alerts appear here with a time and a confidence.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>Detection runs on this page with COCO-SSD and TensorFlow.js, so there is no server. The full Haven uses an Arduino ultrasonic sensor, YOLOv5, Firebase and a React Native app.</p>
+    <a href="https://github.com/alaapjoshi/Haven">github.com/alaapjoshi/Haven</a>
+  </footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const video = $("video"), canvas = $("overlay"), ctx = canvas.getContext("2d");
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const GROUPS = { person: ["person"], pet: ["cat", "dog"], bag: ["backpack", "handbag", "suitcase"] };
+let model = null, stream = null, running = false, lastAlert = 0, frames = 0, fpsT = performance.now(), fps = 0;
+
+function setStatus(state, text) { const s = $("status"); s.dataset.state = state; s.textContent = text; $("stage").dataset.alert = state === "alert"; }
+function watched(cls) { const w = $("watch").value; return w === "any" || GROUPS[w].includes(cls); }
+function addLog(cls, score) {
+  $("trailEmpty").hidden = true;
+  const li = document.createElement("li");
+  const t = document.createElement("time"); t.textContent = new Date().toLocaleTimeString([], { hour12: false });
+  const w = document.createElement("span"); w.className = "what"; w.textContent = `${cls} detected`;
+  const c = document.createElement("span"); c.className = "conf"; c.textContent = `${Math.round(score * 100)}%`;
+  li.append(t, w, c); $("trail").prepend(li);
+  while ($("trail").children.length > 8) $("trail").lastChild.remove();
+}
+function beep() {
+  const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain();
+  o.frequency.value = 880; g.gain.value = 0.08; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + 0.15);
+}
+function draw(preds, w, h) {
+  canvas.width = w; canvas.height = h; ctx.clearRect(0, 0, w, h);
+  const min = $("conf").value / 100, cool = css("--color-cool"), bad = css("--color-bad"), ink = css("--color-paper-3");
+  ctx.lineWidth = Math.max(2, w / 320); ctx.font = `${Math.max(13, w / 50)}px ${css("--font-outlier")}`; ctx.textBaseline = "top";
+  let hit = null, count = 0;
+  for (const p of preds) {
+    if (p.score < min) continue; count++;
+    const isHit = watched(p.class), col = isHit ? bad : cool; if (isHit && (!hit || p.score > hit.score)) hit = p;
+    const [x, y, bw, bh] = p.bbox; ctx.strokeStyle = col; ctx.strokeRect(x, y, bw, bh);
+    const label = `${p.class} ${Math.round(p.score * 100)}%`, tw = ctx.measureText(label).width + 10, th = parseInt(ctx.font) + 8;
+    ctx.fillStyle = col; ctx.fillRect(x, Math.max(0, y - th), tw, th); ctx.fillStyle = ink; ctx.fillText(label, x + 5, Math.max(0, y - th) + 4);
+  }
+  return { hit, count };
+}
+function report(hit, count) {
+  $("readout").textContent = `${count} object${count === 1 ? "" : "s"}, ${fps} fps`;
+  if (hit) { setStatus("alert", `Alert: ${hit.class}`); const now = Date.now(); if (now - lastAlert > 4000) { lastAlert = now; addLog(hit.class, hit.score); if ($("sound").checked) beep(); } }
+  else setStatus("clear", "Clear");
+}
+async function loop() {
+  if (!running) return;
+  if (video.readyState >= 2) {
+    const preds = await model.detect(video), { hit, count } = draw(preds, video.videoWidth, video.videoHeight);
+    frames++; const n = performance.now(); if (n - fpsT > 1000) { fps = Math.round(frames * 1000 / (n - fpsT)); frames = 0; fpsT = n; }
+    report(hit, count);
+  }
+  requestAnimationFrame(loop);
+}
+async function ensureModel() { if (!model) { setStatus("off", "Loading model"); model = await cocoSsd.load(); } }
+function stopCamera() { running = false; if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; video.srcObject = null; ctx.clearRect(0, 0, canvas.width, canvas.height); $("empty").hidden = false; setStatus("off", "Camera off"); $("readout").textContent = "0 objects, 0 fps"; $("start").textContent = "Start camera"; }
+
+$("start").addEventListener("click", async () => {
+  if (running) return stopCamera();
+  try {
+    $("start").disabled = true; await ensureModel();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 1280 } }, audio: false });
+    video.style.visibility = ""; canvas.style.transform = ""; video.srcObject = stream; await video.play(); $("empty").hidden = true; running = true; $("start").textContent = "Stop camera"; loop();
+  } catch (e) { setStatus("off", e.name === "NotAllowedError" ? "Camera blocked" : "Camera unavailable"); }
+  finally { $("start").disabled = false; }
+});
+$("photo").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; if (!f) return; if (running) stopCamera();
+  await ensureModel(); const img = new Image(); img.src = URL.createObjectURL(f); await img.decode();
+  video.style.visibility = "hidden"; $("empty").hidden = true; canvas.style.transform = "none";
+  const c2 = document.createElement("canvas"); c2.width = img.naturalWidth; c2.height = img.naturalHeight; c2.getContext("2d").drawImage(img, 0, 0);
+  const preds = await model.detect(c2), { hit, count } = draw(preds, c2.width, c2.height);
+  ctx.globalCompositeOperation = "destination-over"; ctx.drawImage(img, 0, 0); ctx.globalCompositeOperation = "source-over";
+  report(hit, count);
+});
+$("conf").addEventListener("input", (e) => { $("confOut").textContent = `${e.target.value}%`; });
+</script>
+</body>
+</html>
