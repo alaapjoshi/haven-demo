@@ -100,7 +100,7 @@ function beep() {
   const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain();
   o.frequency.value = 880; g.gain.value = 0.08; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + 0.15);
 }
-function draw(preds, w, h) {
+function draw(preds, w, h, mirror = false) {
   canvas.width = w; canvas.height = h; ctx.clearRect(0, 0, w, h);
   const min = $("conf").value / 100, cool = css("--color-cool"), bad = css("--color-bad"), ink = css("--color-paper-3");
   ctx.lineWidth = Math.max(2, w / 320); ctx.font = `${Math.max(13, w / 50)}px ${css("--font-outlier")}`; ctx.textBaseline = "top";
@@ -108,7 +108,7 @@ function draw(preds, w, h) {
   for (const p of preds) {
     if (p.score < min) continue; count++;
     const isHit = watched(p.class), col = isHit ? bad : cool; if (isHit && (!hit || p.score > hit.score)) hit = p;
-    const [x, y, bw, bh] = p.bbox; ctx.strokeStyle = col; ctx.strokeRect(x, y, bw, bh);
+    let [x, y, bw, bh] = p.bbox; if (mirror) x = w - x - bw; ctx.strokeStyle = col; ctx.strokeRect(x, y, bw, bh);
     const label = `${p.class} ${Math.round(p.score * 100)}%`, tw = ctx.measureText(label).width + 10, th = parseInt(ctx.font) + 8;
     ctx.fillStyle = col; ctx.fillRect(x, Math.max(0, y - th), tw, th); ctx.fillStyle = ink; ctx.fillText(label, x + 5, Math.max(0, y - th) + 4);
   }
@@ -122,13 +122,14 @@ function report(hit, count) {
 async function loop() {
   if (!running) return;
   if (video.readyState >= 2) {
-    const preds = await model.detect(video), { hit, count } = draw(preds, video.videoWidth, video.videoHeight);
+    const preds = await model.detect(video), { hit, count } = draw(preds, video.videoWidth, video.videoHeight, true);
     frames++; const n = performance.now(); if (n - fpsT > 1000) { fps = Math.round(frames * 1000 / (n - fpsT)); frames = 0; fpsT = n; }
     report(hit, count);
   }
   requestAnimationFrame(loop);
 }
-async function ensureModel() { if (!model) { setStatus("off", "Loading model"); model = await cocoSsd.load(); } }
+let modelP = null;
+function ensureModel() { if (!modelP) { setStatus("off", "Loading model"); modelP = cocoSsd.load().then((m) => (model = m)); } return modelP; }
 function stopCamera() { running = false; if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; video.srcObject = null; ctx.clearRect(0, 0, canvas.width, canvas.height); $("empty").hidden = false; setStatus("off", "Camera off"); $("readout").textContent = "0 objects, 0 fps"; $("start").textContent = "Start camera"; }
 
 $("start").addEventListener("click", async () => {
@@ -136,19 +137,20 @@ $("start").addEventListener("click", async () => {
   try {
     $("start").disabled = true; await ensureModel();
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 1280 } }, audio: false });
-    video.style.visibility = ""; canvas.style.transform = ""; video.srcObject = stream; await video.play(); $("empty").hidden = true; running = true; $("start").textContent = "Stop camera"; loop();
+    video.style.visibility = ""; video.srcObject = stream; await video.play(); $("empty").hidden = true; running = true; $("start").textContent = "Stop camera"; loop();
   } catch (e) { setStatus("off", e.name === "NotAllowedError" ? "Camera blocked" : "Camera unavailable"); }
   finally { $("start").disabled = false; }
 });
 $("photo").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return; if (running) stopCamera();
   await ensureModel(); const img = new Image(); img.src = URL.createObjectURL(f); await img.decode();
-  video.style.visibility = "hidden"; $("empty").hidden = true; canvas.style.transform = "none";
+  video.style.visibility = "hidden"; $("empty").hidden = true;
   const c2 = document.createElement("canvas"); c2.width = img.naturalWidth; c2.height = img.naturalHeight; c2.getContext("2d").drawImage(img, 0, 0);
   const preds = await model.detect(c2), { hit, count } = draw(preds, c2.width, c2.height);
   ctx.globalCompositeOperation = "destination-over"; ctx.drawImage(img, 0, 0); ctx.globalCompositeOperation = "source-over";
   report(hit, count);
 });
+ensureModel().then(() => { if (!running) setStatus("off", "Camera off"); }).catch(() => {});
 $("conf").addEventListener("input", (e) => { $("confOut").textContent = `${e.target.value}%`; });
 </script>
 </body>

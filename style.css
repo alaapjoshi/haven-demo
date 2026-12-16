@@ -33,7 +33,6 @@
 .stage-view { position: relative; aspect-ratio: 16 / 9; background: var(--color-paper-3); }
 .stage-view video, .stage-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .stage-view video { transform: scaleX(-1); }
-.stage-view canvas { transform: scaleX(-1); }
 .stage-empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: var(--space-lg); color: var(--color-muted); }
 .stage-bar { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); padding: var(--space-sm) var(--space-md); border-top: var(--rule-hair) solid var(--color-rule); }
 .readout { font-family: var(--font-outlier); font-size: var(--text-sm); color: var(--color-cool); font-variant-numeric: tabular-nums; }
